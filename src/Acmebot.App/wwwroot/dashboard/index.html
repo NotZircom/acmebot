@@ -972,7 +972,7 @@
                   <div class="field">
                     <div class="control">
                       <div class="select" :class="{ 'is-loading': add.loading }">
-                        <select v-model="add.zone">
+                        <select v-model="add.zone" @change="onZoneChanged">
                           <option disabled :value="null">Please select one</option>
                           <optgroup v-for="zones in add.zones" :label="zones.dnsProviderName">
                             <option v-if="zones.dnsZones === null" disabled :value="null">fetch error</option>
@@ -991,10 +991,10 @@
                 </div>
                 <div class="field-body">
                   <div class="field has-addons">
-                    <p class="control">
-                      <input v-model="add.recordName" class="input" type="text" placeholder="Record name" :disabled="add.zone === null" @keyup.enter="addDnsName">
+                    <p class="control" :class="{ 'is-expanded': add.useSelectedZoneAsDelegatedChallengeZone }">
+                      <input v-model="add.recordName" class="input" type="text" :placeholder="add.useSelectedZoneAsDelegatedChallengeZone ? 'Full DNS name' : 'Record name'" :disabled="add.zone === null" @keyup.enter="addDnsName">
                     </p>
-                    <p class="control">
+                    <p class="control" v-if="!add.useSelectedZoneAsDelegatedChallengeZone">
                       <a class="button is-static">
                         .{{ (add.zone === null ? "" : toUnicode(add.zone.name)) }}
                       </a>
@@ -1144,7 +1144,16 @@
                 <div class="field-body">
                   <div class="field">
                     <p class="control">
-                      <input v-model="add.dnsAlias" class="input" type="text" placeholder="e.g. alias.example.com">
+                      <input v-model="add.dnsAlias" class="input" type="text" placeholder="e.g. alias.example.com" @input="validateDelegatedChallengeZoneAlias">
+                    </p>
+                    <p v-if="add.useSelectedZoneAsDelegatedChallengeZone" class="help" :class="{ 'is-danger': add.dnsAliasValidationMessage !== '' }">
+                      {{ add.dnsAliasValidationMessage || ('DNS Alias must equal or be a subdomain of ' + toUnicode(add.zone === null ? '' : add.zone.name) + '.') }}
+                    </p>
+                    <p class="control" style="margin-top:0.5rem">
+                      <label class="checkbox">
+                        <input type="checkbox" v-model="add.useSelectedZoneAsDelegatedChallengeZone" @change="onDelegatedChallengeZoneModeChanged">
+                        Use selected DNS zone as delegated challenge zone
+                      </label>
                     </p>
                   </div>
                 </div>
@@ -1402,6 +1411,8 @@
             keyCurveName: "P-256",
             reuseKey: false,
             dnsAlias: "",
+            useSelectedZoneAsDelegatedChallengeZone: false,
+            dnsAliasValidationMessage: "",
             loading: false,
             sending: false,
             modalActive: false
@@ -1557,17 +1568,69 @@
 
           this.add.loading = false;
         },
+        onDelegatedChallengeZoneModeChanged() {
+          if (this.add.useSelectedZoneAsDelegatedChallengeZone && this.add.zone !== null) {
+            this.add.dnsAlias = this.add.zone.name;
+          }
+
+          this.validateDelegatedChallengeZoneAlias();
+        },
+        onZoneChanged() {
+          if (this.add.useSelectedZoneAsDelegatedChallengeZone && this.add.zone !== null) {
+            this.add.dnsAlias = this.add.zone.name;
+          }
+
+          this.validateDelegatedChallengeZoneAlias();
+        },
+        validateDelegatedChallengeZoneAlias() {
+          this.add.dnsAliasValidationMessage = "";
+
+          if (!this.add.useSelectedZoneAsDelegatedChallengeZone) {
+            return false;
+          }
+
+          if (this.add.zone === null) {
+            this.add.dnsAliasValidationMessage = "Select a DNS zone first.";
+            return true;
+          }
+
+          const zoneName = this.add.zone.name.trim().toLowerCase();
+          const alias = this.add.dnsAlias.trim().toLowerCase();
+
+          if (alias === "") {
+            this.add.dnsAliasValidationMessage = "DNS Alias is required when delegated challenge zone mode is enabled.";
+            return true;
+          }
+
+          if (alias !== zoneName && !alias.endsWith(`.${zoneName}`)) {
+            this.add.dnsAliasValidationMessage = `DNS Alias must equal or end with the selected DNS zone: ${this.add.zone.name}`;
+            return true;
+          }
+
+          return false;
+        },
         addDnsName() {
           if (this.add.zone === null) {
             return;
           }
 
-          if (this.add.dnsProviderName !== "" && this.add.dnsProviderName !== this.add.zone.dnsProviderName) {
+          if (!this.add.useSelectedZoneAsDelegatedChallengeZone && this.add.dnsProviderName !== "" && this.add.dnsProviderName !== this.add.zone.dnsProviderName) {
             this.showNotify("DNS zones belonging to different DNS Providers cannot be included in the same certificate.", { type: 'warning' });
             return;
           }
 
-          const dnsName = this.add.recordName === "" ? this.add.zone.name : punycode.toASCII(this.add.recordName) + "." + this.add.zone.name;
+          const recordName = this.add.recordName.trim();
+          let dnsName = "";
+
+          if (this.add.useSelectedZoneAsDelegatedChallengeZone) {
+            if (recordName === "") {
+              return;
+            }
+
+            dnsName = punycode.toASCII(recordName);
+          } else {
+            dnsName = recordName === "" ? this.add.zone.name : punycode.toASCII(recordName) + "." + this.add.zone.name;
+          }
 
           if (this.add.dnsNames.indexOf(dnsName) === -1) {
             this.add.dnsNames.push(dnsName);
@@ -1585,6 +1648,11 @@
           }
         },
         async addCertificate() {
+          if (this.validateDelegatedChallengeZoneAlias()) {
+            this.showNotify(this.add.dnsAliasValidationMessage, { type: 'warning' });
+            return;
+          }
+
           this.add.sending = true;
 
           const postData = {
@@ -1631,6 +1699,8 @@
           this.add.dnsNames = [];
           this.add.dnsProviderName = "";
           this.add.certificateName = "";
+          this.add.useSelectedZoneAsDelegatedChallengeZone = false;
+          this.add.dnsAliasValidationMessage = "";
           this.add.modalActive = true;
 
           await this.loadDnsZones();
